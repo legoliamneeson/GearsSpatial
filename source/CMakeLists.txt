@@ -1,0 +1,23 @@
+cmake_minimum_required(VERSION 3.24)
+project(GearsSpatialPrototype LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+add_subdirectory(vendor/minhook)
+add_library(GearsSpatial SHARED bridge.cpp spatial.cpp)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/game_builds.hpp"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/generate_build_header.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/game_builds.json" "${CMAKE_CURRENT_BINARY_DIR}/game_builds.hpp"
+    DEPENDS generate_build_header.py game_builds.json VERBATIM)
+target_sources(GearsSpatial PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/game_builds.hpp")
+target_include_directories(GearsSpatial PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_compile_definitions(GearsSpatial PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+target_compile_options(GearsSpatial PRIVATE /W4 /EHsc)
+target_link_libraries(GearsSpatial PRIVATE minhook ole32 uuid avrt)
+add_executable(SpatialCheck check.cpp spatial.cpp)
+target_compile_definitions(SpatialCheck PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+target_link_libraries(SpatialCheck PRIVATE ole32 uuid avrt)
+add_executable(GearsAtmosLauncher WIN32 launcher.cpp)
+target_compile_definitions(GearsAtmosLauncher PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_link_libraries(GearsAtmosLauncher PRIVATE advapi32 user32)
+set_target_properties(GearsAtmosLauncher PROPERTIES OUTPUT_NAME "Gears Reloaded + Atmos")

@@ -1,0 +1,6 @@
+Third-party components retain their original licenses and author notices.
+ReShade: https://github.com/crosire/reshade
+RenoDX: https://github.com/clshortfuse/renodx
+MinHook: https://github.com/TsudaKageyu/minhook
+Python and Frida are installed separately, not redistributed in this archive.
+No new license grant or relicensing of the custom Atmos code is made by this package.

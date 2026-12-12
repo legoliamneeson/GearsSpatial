@@ -1,0 +1,27 @@
+[
+  {
+    "case": "normal_without_notification",
+    "result": "passed",
+    "exit_after_game_seconds": 1.884
+  },
+  {
+    "case": "blocked_attach",
+    "result": "passed",
+    "exit_after_game_seconds": 6.016
+  },
+  {
+    "case": "blocked_heartbeat",
+    "result": "passed",
+    "exit_after_game_seconds": 6.021
+  },
+  {
+    "case": "blocked_cleanup",
+    "result": "passed",
+    "exit_after_game_seconds": 2.881
+  },
+  {
+    "case": "launcher_stuck_child",
+    "result": "passed",
+    "exit_after_game_seconds": 2.51
+  }
+]
