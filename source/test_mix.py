@@ -17,14 +17,18 @@ with tempfile.TemporaryDirectory(dir=base) as temp:
     root=Path(temp)
     path=root/'settings.json'
     path.write_text(json.dumps({'version':1,'game_exe':str(exe),'reshade_enabled':False}))
+    assert settings.load_settings(path)['cpu_affinity'] is False
     assert settings.load_settings(path)['mix_profile']=='immersive'
     with patch.object(settings,'validate_game_exe',return_value=exe):
-        saved=settings.save_settings(exe,path,mix_profile='directional')
+        saved=settings.save_settings(exe,path,mix_profile='directional',cpu_affinity=True)
         assert saved['mix_profile']=='directional' and saved['reshade_enabled'] is False
         saved=settings.save_settings(exe,path,reshade_enabled=True)
         assert saved['mix_profile']=='directional' and saved['reshade_enabled'] is True
         saved=settings.save_settings(exe,path,mix_profile='immersive')
         assert saved['reshade_enabled'] is True and saved['game_exe']==str(exe)
+        assert settings.load_settings(path)['cpu_affinity'] is True
+        settings.save_settings(exe, path, cpu_affinity=False)
+        assert settings.load_settings(path)['cpu_affinity'] is False
         try:settings.save_settings(exe,path,mix_profile='unknown')
         except ValueError:pass
         else:raise AssertionError('Unknown mix accepted')

@@ -56,19 +56,22 @@ def load_settings(path=SETTINGS):
         if not isinstance(enabled,bool):raise ValueError('Invalid ReShade preference.')
         mix=value.get('mix_profile','immersive')
         if mix not in MIX_PROFILES:raise ValueError('Invalid audio mix preference.')
-        return {'version': 1, 'game_exe': selected, 'reshade_enabled':enabled, 'mix_profile':mix}
+        return {'version': 1, 'game_exe': selected, 'reshade_enabled':enabled, 'mix_profile':mix,
+                'cpu_affinity': value.get('cpu_affinity') is True}
     except (OSError, ValueError) as exc:
         raise ValueError('The saved game location could not be read. Open Choose Game Location.cmd to set it again.') from exc
 
 
-def save_settings(selected, path=SETTINGS, reshade_enabled=None, mix_profile=None):
+def save_settings(selected, path=SETTINGS, reshade_enabled=None, mix_profile=None, cpu_affinity=None):
     try:previous=load_settings(path) or {}
     except ValueError:previous={}
     if reshade_enabled is None:reshade_enabled=previous.get('reshade_enabled',True)
+    if cpu_affinity is None:
+        cpu_affinity = previous.get('cpu_affinity', False)
     if mix_profile is None:mix_profile=previous.get('mix_profile','immersive')
     if mix_profile not in MIX_PROFILES:raise ValueError('Choose Immersive or Directional audio.')
     data = {'version': 1, 'game_exe': str(validate_game_exe(selected)) if selected is not None else None,
-            'reshade_enabled':bool(reshade_enabled),'mix_profile':mix_profile}
+            'reshade_enabled':bool(reshade_enabled),'mix_profile':mix_profile, 'cpu_affinity': cpu_affinity is True}
     temporary = path.with_suffix('.json.tmp')
     temporary.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
     temporary.replace(path)
@@ -79,7 +82,7 @@ def choose_game_location(visuals_only=False):
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
     window = tk.Tk()
-    window.title('Gears + Atmos — Game location')
+    window.title('Gears + Atmos — Launcher settings')
     window.resizable(False, False)
     body = ttk.Frame(window, padding=20)
     body.grid(sticky='nsew')
@@ -91,6 +94,7 @@ def choose_game_location(visuals_only=False):
         previous = None
     selected = tk.StringVar(value=(previous or {}).get('game_exe') or '')
     reshade_enabled=tk.BooleanVar(value=(previous or {}).get('reshade_enabled',True))
+    affinity = tk.BooleanVar(value=(previous or {}).get('cpu_affinity', False))
     mix_profile=tk.StringVar(value=(previous or {}).get('mix_profile','immersive').title())
     entry = ttk.Entry(body, textvariable=selected, width=66)
     entry.grid(row=2, column=0, sticky='ew', padx=(0, 8))
@@ -108,7 +112,8 @@ def choose_game_location(visuals_only=False):
 
     def finish(value):
         try:
-            saved = save_settings(value,reshade_enabled=True if visuals_only else reshade_enabled.get(),mix_profile=mix_profile.get().lower())
+            saved = save_settings(value,reshade_enabled=True if visuals_only else reshade_enabled.get(),mix_profile=mix_profile.get().lower(),
+                                  cpu_affinity=affinity.get())
         except (OSError, ValueError) as exc:
             messagebox.showerror('Game location', str(exc), parent=window)
             return
@@ -125,11 +130,13 @@ def choose_game_location(visuals_only=False):
         ttk.Combobox(mixes,textvariable=mix_profile,values=['Immersive','Directional'],state='readonly',width=18).pack(side='left')
         ttk.Label(body,text='Immersive keeps source width; Directional uses the previous tight height placement.',
                   foreground='#555555').grid(row=6,column=0,columnspan=2,sticky='w',pady=(0,14))
+    ttk.Checkbutton(body, text='CPU affinity: use one thread per physical core for Gears',
+                    variable=affinity).grid(row=7, column=0, columnspan=2, sticky='w', pady=(0, 14))
     buttons = ttk.Frame(body)
-    buttons.grid(row=7, column=0, columnspan=2, sticky='ew')
+    buttons.grid(row=8, column=0, columnspan=2, sticky='ew')
     ttk.Button(buttons, text='Use installed Xbox game', command=lambda: finish(None)).pack(side='left')
     ttk.Button(buttons, text='Cancel', command=window.destroy).pack(side='right')
-    ttk.Button(buttons, text='Save location', command=lambda: finish(selected.get())).pack(side='right', padx=(0, 8))
+    ttk.Button(buttons, text='Save settings', command=lambda: finish(selected.get())).pack(side='right', padx=(0, 8))
     window.bind('<Return>', lambda event: finish(selected.get()))
     window.bind('<Escape>', lambda event: window.destroy())
     window.after(0, entry.focus_set)

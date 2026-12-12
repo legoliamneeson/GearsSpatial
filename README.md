@@ -69,9 +69,7 @@ For a comparison in an already-running single-player scene:
 
 ### CPU affinity
 
-Automatic CPU affinity changes are disabled. The launcher uses the normal
-Windows processor scheduling for new and already-running games. Launcher
-state logs report `cpu_affinity` as `{"state": "disabled"}`.
+Open **Choose Game Location.cmd**, select **CPU affinity: use one thread per physical core for Gears**, and click **Save settings**. Leave it unchecked (default) for normal Windows scheduling. Restart the game after changing this option. It affects only the game process. Check the cpu_affinity entry in logs/launcher-state.json for the result.
 
 ### Audio behavior
 

@@ -1,5 +1,7 @@
 """Launch a verified Reloaded build and control Atmos for its lifetime."""
 import argparse
+from contextlib import nullcontext
+import cpu_affinity
 import ctypes as C
 from ctypes import wintypes as W
 import datetime
@@ -20,8 +22,14 @@ _cpu_affinity_status = {'state': 'disabled'}
 
 
 def bind_game(pid):
-    global _game_guard
-    if _game_guard is None:_game_guard=GameExitGuard(pid)
+    global _game_guard, _cpu_affinity_status
+    if _game_guard is None:
+        _game_guard = GameExitGuard(pid)
+        if _cpu_affinity_status['state'] == 'pending':
+            try:
+                _cpu_affinity_status = cpu_affinity.disable_smt_for_process(pid)
+            except (OSError, RuntimeError) as exc:
+                _cpu_affinity_status = {'state': 'failed', 'error': str(exc)}
     elif _game_guard.pid!=pid:raise RuntimeError('Gears restarted during setup. Open the shortcut again.')
 
 ROOT = Path(__file__).resolve().parent
@@ -209,6 +217,9 @@ def main():
     if C.get_last_error() == 183:
         K.CloseHandle(mutex)
         return
+    global _cpu_affinity_status
+    affinity_enabled = (settings or {}).get('cpu_affinity', False)
+    _cpu_affinity_status = {'state': 'pending' if affinity_enabled else 'disabled'}
     early=None
     existing_reshade=None
     mix=args.mix or (settings or {}).get('mix_profile','immersive')
@@ -230,7 +241,8 @@ def main():
                 early=EarlyGame(device,selected_exe,ROOT,on_spawn=bind_game)
                 launched=early
             else:
-                launched = launch_selected_game(selected_exe)
+                with cpu_affinity.inherit_smt_off() if affinity_enabled else nullcontext():
+                    launched = launch_selected_game(selected_exe)
                 bind_game(launched.pid)
             save_state('game_started', game_pid=launched.pid, game_exe=str(selected_exe), method='early_reshade' if early else 'selected_executable',reshade=early.reshade if early else None,reshade_warning=early.warning if early else None)
         elif use_reshade:

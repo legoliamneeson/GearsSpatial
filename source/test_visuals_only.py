@@ -22,10 +22,11 @@ with tempfile.TemporaryDirectory() as folder:
         assert game == exe and base == root
         on_spawn(123)
         return early
-    saved = {'game_exe': str(exe), 'reshade_enabled': False, 'mix_profile': 'immersive'}
+    saved = {'game_exe': str(exe), 'reshade_enabled': False, 'mix_profile': 'immersive', 'cpu_affinity': True}
     state = Mock()
     forbidden = AssertionError('Visuals-only mode touched the Atmos path')
     with patch.object(launch, 'ROOT', root), patch.object(launch, '_game_guard', None), \
+         patch.object(launch.cpu_affinity, 'disable_smt_for_process', return_value={'state':'applied'}) as apply_mask, \
          patch.object(launch, 'load_settings', return_value=saved), \
          patch.object(launch, 'validate_game_exe', return_value=exe), \
          patch.object(launch, 'GameExitGuard', return_value=guard), \
@@ -40,6 +41,8 @@ with tempfile.TemporaryDirectory() as folder:
          patch.object(launch, 'save_state', state), \
          patch.object(sys, 'argv', ['auto_launch.py', '--visuals-only', '--no-dialog']):
         launch.main()
+    apply_mask.assert_called_once_with(123)
+    assert launch._cpu_affinity_status['state'] == 'applied'
     visual_states = [c.kwargs for c in state.call_args_list if c.args[0] == 'visuals_running']
     assert len(visual_states) == 1
     assert visual_states[0]['audio_controller_started'] is False
