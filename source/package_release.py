@@ -9,7 +9,7 @@ import zipfile
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parent.parent)
-parser.add_argument('--version', default='0.7.1')
+parser.add_argument('--version', default='0.8.0')
 args = parser.parse_args()
 if not re.fullmatch(r'\d+\.\d+\.\d+', args.version):
     parser.error('Use a three-part numeric version.')
@@ -94,8 +94,6 @@ Stop Atmos.cmd: restore native audio; ReShade stays loaded until game exit.
 The Immersive mix is the default. Configure Game.cmd also offers Directional.
 For Atmos, enable Dolby Atmos for home theater on your Windows playback endpoint.
 Dolby Access and compatible hardware are separate requirements and are not bundled.
-Both launch modes start Gears with one logical processor per physical CPU core
-on supported single-processor-group PCs. Process Lasso is not required.
 ''' if include_atmos else '''Start ReShade + RenoDX.cmd: graphics only, with the game's native audio.
 This package contains no Atmos bridge, audio controller or mixer executable.
 Dolby Access, Atmos hardware and the complete package are not required.
@@ -119,6 +117,11 @@ SETUP
 
 LAUNCH OPTIONS
 {mode_text}
+CPU AFFINITY (OPTIONAL)
+Windows scheduling is the default. In Configure Game.cmd, check CPU affinity
+and save settings to use one logical processor per physical core for Gears.
+Restart the game after changing this option. It requires a single processor group.
+
 SINGLE-PLAYER LAUNCH AND ANTI-CHEAT
 The Steam launch uses Epic's documented EOS_USE_ANTICHEATCLIENTNULL=1 debug setting
 and the installed game's Steam app identity (2523720). These are set only in the
@@ -135,7 +138,7 @@ Use one launcher at a time. Keep its window open (minimizing it is fine) until g
 Changing modes requires a full game restart; an already loaded audio DLL cannot be unloaded.
 Python 3.13 and Frida are prerequisites, not bundled runtimes. No C++ build tools are
 needed to run the supplied binaries. The game, Dolby software and game assets are not included.
-ReShade 6.8.0 and the existing gearsreloaded RenoDX addon are included.
+ReShade 6.8.0 and the December 10, 2026 RenoDX Release build for Reloaded are included.
 This clean release has no enabled ReShade FX effects or shader collection; RenoDX runs
 as an addon and needs no FX collection. Optional FX files can be added under reshade-shaders.
 Your game selection and settings are saved locally on first use. No publisher's personal

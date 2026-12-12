@@ -26,7 +26,8 @@ for archive in sorted(release.glob('*.zip')):
             data = zipped.read(prefix + name)
             assert hashlib.sha256(data).hexdigest() == digest, name
             if Path(name).suffix.lower() in ('.py', '.json', '.ini', '.cmd', '.md', '.txt'):
-                assert b'c:\\users\\ctied' not in data.lower() and b'c:/users/ctied' not in data.lower(), name
+                normalized = data.lower().replace(b'\\', b'/')
+                assert not re.search(rb'[a-z]:/+users/+[^/\s]+/', normalized), name
         assert 'licenses/ReShade-BSD-3-Clause.txt' in names
         assert 'licenses/RenoDX-MIT.txt' in names
         assert 'renodx-gearsreloaded.addon64' in names
