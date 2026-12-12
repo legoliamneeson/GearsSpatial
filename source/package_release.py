@@ -18,7 +18,7 @@ release = root / 'releases' / args.version
 release.mkdir(parents=True, exist_ok=False)
 
 COMMON = ('auto_launch.py', 'launcher_settings.py', 'process_lifetime.py',
-          'reshade_loader.py', 'game_builds.py', 'game_builds.json',
+          'reshade_loader.py', 'game_builds.py', 'game_builds.json', 'cpu_affinity.py',
           'ReShade64.dll', 'renodx-gearsreloaded.addon64')
 ATMOS = ('GearsSpatial.dll', 'run_spatial.py', 'SpatialCheck.exe',
          'Gears Reloaded + Atmos.exe')
@@ -94,6 +94,8 @@ Stop Atmos.cmd: restore native audio; ReShade stays loaded until game exit.
 The Immersive mix is the default. Configure Game.cmd also offers Directional.
 For Atmos, enable Dolby Atmos for home theater on your Windows playback endpoint.
 Dolby Access and compatible hardware are separate requirements and are not bundled.
+Both launch modes start Gears with one logical processor per physical CPU core
+on supported single-processor-group PCs. Process Lasso is not required.
 ''' if include_atmos else '''Start ReShade + RenoDX.cmd: graphics only, with the game's native audio.
 This package contains no Atmos bridge, audio controller or mixer executable.
 Dolby Access, Atmos hardware and the complete package are not required.

@@ -1,0 +1,7 @@
+__pycache__/
+source/build/
+logs/
+backups/
+releases/
+launcher-settings.json
+*.log

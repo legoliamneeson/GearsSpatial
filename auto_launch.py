@@ -16,6 +16,7 @@ from launcher_settings import choose_game_location, load_settings, save_settings
 from process_lifetime import GameExitGuard, GameExited, clean_exit, bounded_call
 
 _game_guard = None
+_cpu_affinity_status = {'state': 'disabled'}
 
 
 def bind_game(pid):
@@ -148,7 +149,8 @@ def save_state(state, **details):
     logs = ROOT / 'logs'
     logs.mkdir(exist_ok=True)
     row = {'state': state, 'launcher_pid': os.getpid(),
-           'time_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(), **details}
+           'time_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+           'cpu_affinity': _cpu_affinity_status, **details}
     (logs / 'launcher-state.json').write_text(json.dumps(row, indent=2) + '\n', encoding='utf-8')
 
 
