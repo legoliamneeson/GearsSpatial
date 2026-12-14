@@ -113,8 +113,7 @@ with tempfile.TemporaryDirectory(dir=BASE) as temp:
         for case in ['normal_without_notification','blocked_attach','blocked_heartbeat','blocked_cleanup','launcher_stuck_child']:
             folder=temp/case;folder.mkdir()
             import shutil
-            binary=BASE/'build/Release/GearsSpatial.dll'
-            if not binary.exists():binary=BASE.parent/'GearsSpatial.dll'
+            binary=BASE.parent/'GearsSpatial.dll'
             shutil.copy2(binary,folder/'GearsSpatial.dll')
             game=subprocess.Popen([sys.executable,'-c','import sys; sys.stdin.buffer.read(1)'],stdin=subprocess.PIPE,creationflags=subprocess.CREATE_NO_WINDOW)
             helper=subprocess.Popen([sys.executable,str(__file__),'--worker',case,'--game',str(game.pid),'--folder',str(folder)],

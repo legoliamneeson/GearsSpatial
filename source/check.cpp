@@ -72,6 +72,31 @@ static void CheckImmersive(){
 }
 int main(int argc,char** argv){
     CheckImmersive();
+    {
+        MixSettings mix;
+        BedProcessor bed;
+        std::array<float,Channels> src{.4f,.4f,.2f,.3f,.2f,.1f,.4f,.4f,.1f,.2f,.3f,.4f};
+        auto a=src;
+        bed.Process(a.data(),1,mix);
+        Require(a==src,"neutral controls preserve native mix");
+        mix.center=.18f;mix.ambience=.3f;mix.front=1.5f;mix.rear=.5f;
+        bed.Process(a.data(),1,mix);
+        Require(a[2]==src[2]&&a[3]==src[3]&&a[8]==.15f&&a[11]==.2f,"native center and heights take precedence");
+        bed={};a={.4f,.4f,0,.25f,.4f,.4f,.2f,.2f};
+        bed.Process(a.data(),1,mix);
+        Require(a[2]>0&&a[8]>0&&a[10]>0&&a[3]==.25f,"ambience and center recovery");
+        float power=Energy(a);AnchorFront(a);
+        Require(a[0]==a[1]&&a[3]==.25f&&a[10]==0&&std::abs(Energy(a)-power)<.00001f,"player anchor preserves energy");
+        Direction direction;
+        direction.Update(1,0,0,10,25);
+        Require(direction.x>0&&direction.x<1&&direction.z>0,"smooth turn");
+        direction.Update(-1,0,0,101,25);
+        Require(direction.x==-1&&direction.z==0,"stale directions reset");
+        float mono=2;float* extra[]={&mono};
+        a={.5f};LinkedLimiter limiter;
+        limiter.Process(a.data(),1,.8f,extra,1);
+        Require(std::abs(mono-.8f)<.0001f&&std::abs(a[0]-.2f)<.0001f,"linked object and bed limiting");
+    }
     float src[8]={.6f,.8f,0,.2f,0,0,0,0};
     auto floor=HeightMatrix(src,0,0,1),front=HeightMatrix(src,0,1,1),back=HeightMatrix(src,0,1,-1),overhead=HeightMatrix(src,0,1,0);
     Require(floor[0]==src[0]&&floor[8]==0,"horizontal unchanged");
@@ -124,6 +149,33 @@ int main(int argc,char** argv){
     ring.Push(backlog.data(),6000,false);ring.Pop(result,1);
     Require(result[0]==0&&ring.Queued()==5999,"a scheduling backlog never silently deletes dialogue samples");
     std::cout<<"PASS: directional sphere sweep, diagonal focus, zenith continuity, energy/LFE, below-listener, linked limiter, ring wrap/underflow\n";
+    if(argc>1&&std::string(argv[1])=="--objects"){
+        auto output=std::make_unique<SpatialOutput>();
+        output->mix.Load(true);
+        std::cout<<"Configured object limit="<<output->mix.objectLimit<<" front="<<output->mix.front<<" rear="<<output->mix.rear<<"\n";
+        output->mix.objectLimit=LaneCount;
+        output->ring.width=CaptureWidth;
+        if(!output->Start()){std::cerr<<"stream unavailable "<<std::hex<<output->status.load()<<"\n";return 2;}
+        auto& bus=output->ring.bus;
+        unsigned capacity=bus.capacity;
+        std::vector<float> samples(480*CaptureWidth);
+        for(unsigned i=0;i<LaneCount;i++){
+            LaneState info;
+            info.position={0,0,1};info.bed[0]=1;info.priority=1;
+            bus.state[i].Publish(info);
+        }
+        for(unsigned k=0;k<150;k++){
+            for(unsigned f=0;f<480;f++)for(unsigned i=0;i<LaneCount;i++)
+                samples[f*CaptureWidth+Channels+i]=(k<60||k>=100)?(f%2?1e-10f:-1e-10f):0;
+            output->ring.Push(samples.data(),480,false);
+            Sleep(10);
+        }
+        output->Stop();
+        std::cout<<"capacity="<<capacity<<" peak="<<bus.peakActive<<" fallback frames="<<bus.fallbackFrames<<" frames="<<output->frames<<" HRESULT="<<std::hex<<output->status.load()<<"\n";
+        Require(output->frames>0&&output->status==S_OK,"stream ran");
+        Require(!capacity||bus.peakActive>0,"object activation");
+        Require(capacity>=LaneCount||bus.fallbackFrames>0,"overflow routed to bed");
+    }
     if(argc>1&&std::string(argv[1])=="--stream"){
         auto storage=std::make_unique<SpatialOutput>();auto& output=*storage;if(!output.Start()){std::cout<<"Spatial start failed HRESULT="<<std::hex<<output.status.load()<<"\n";return 2;}
         std::array<float,480*Channels> zero{};

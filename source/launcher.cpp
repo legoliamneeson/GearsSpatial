@@ -15,9 +15,10 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR arguments,int) {
     DWORD length=GetModuleFileNameW(nullptr,name,32768);
     if(!length||length>=32768)return 1;
     std::wstring folder(name,length);folder.resize(folder.find_last_of(L"\\/"));
-    auto python=PythonWindowed();
+    auto python=folder+L"\\runtime\\pythonw.exe";
+    if(GetFileAttributesW(python.c_str())==INVALID_FILE_ATTRIBUTES)python=PythonWindowed();
     if(python.empty()) {
-        MessageBoxW(nullptr,L"Python 3.13 could not be found. This launcher uses the Python and Frida installation from the tested PC.",L"Gears + Atmos",MB_ICONERROR);
+        MessageBoxW(nullptr,L"Extract the complete portable ZIP including runtime, or install Python 3.13 x64 and Frida 17.25.1.",L"Gears + Atmos",MB_ICONERROR);
         return 1;
     }
     auto script=folder+L"\\auto_launch.py";
@@ -25,7 +26,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR arguments,int) {
         MessageBoxW(nullptr,L"Keep this launcher with the complete extracted GearsSpatial folder.",L"Gears + Atmos",MB_ICONERROR);
         return 1;
     }
-    std::wstring command=L"\""+python+L"\" \""+script+L"\"";
+    std::wstring command=L"\""+python+L"\" -B \""+script+L"\"";
     if(arguments&&*arguments)command+=L" "+std::wstring(arguments);
     STARTUPINFOW start{};start.cb=sizeof(start);PROCESS_INFORMATION process{};
     if(!CreateProcessW(python.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,folder.c_str(),&start,&process)) {

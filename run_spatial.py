@@ -78,7 +78,10 @@ def main():
             const profile = new NativeFunction(dll.getExportByName('BridgeSetProfile'), 'int', ['int']);
             const getStatus = new NativeFunction(dll.getExportByName('BridgeStatus'), 'pointer', []);
             const status = () => JSON.parse(getStatus().readUtf8String());
-            if (status().version !== '0.7-steam') throw new Error('A previous audio bridge is still resident. Exit and restart Gears.');
+            const expectedVersion = '0.9-preview';
+            const actualVersion = status().version;
+            if (actualVersion !== expectedVersion)
+                throw new Error('Audio bridge mismatch: expected ' + expectedVersion + ', loaded ' + actualVersion + '. Restart Gears after updating the mod.');
             rpc.exports = {
                 start(apply, direction) {
                     const s = status();

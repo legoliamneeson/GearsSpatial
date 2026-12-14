@@ -1,5 +1,7 @@
 # Gears Spatial 0.7 — Steam, Atmos and ReShade
 
+**[Audio-only preview guide](Audio-Guide.md)** covers portable setup, rollback, diagnostics and mix controls. The older release instructions follow below.
+
 An experimental single-player audio mod for **Gears of War: Reloaded, Xbox / Game Pass build 1.0.260.0 and Steam build 1.0.381.6947**. It uses the game's measured sound positions to produce a height-aware 7.1.4 mix through Windows Spatial Sound. Windows/Dolby adapts that mix to the playback system, including a 5.1.4 soundbar with rear speakers. The launcher can also load ReShade from this folder.
 
 ## Set up the ZIP on another PC

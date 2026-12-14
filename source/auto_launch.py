@@ -34,7 +34,7 @@ def bind_game(pid):
 
 ROOT = Path(__file__).resolve().parent
 EXES = tuple(BUILDS)
-DLL_SHA256 = 'ad695b68ffd9448dd8a6d878684191174549b39487b1a44195f4e537d8cbab78'
+DLL_SHA256 = '5a63499c5a715eeeb066d7023a5cde41bd2b0e0f6e66cbc6a10e08d9fa70b433'
 K = C.WinDLL('kernel32', use_last_error=True)
 K.OpenProcess.argtypes = [W.DWORD, W.BOOL, W.DWORD]
 K.OpenProcess.restype = W.HANDLE
@@ -204,6 +204,9 @@ def main():
             raise RuntimeError('More than one Gears process is running. Close the extra instance first.')
         return matches[0] if matches else None
     if args.check:
+        if settings is None:
+            from launcher_settings import steam_game
+            selected_exe = steam_game()
         game = find_game()
         print(json.dumps({'game_pid': game.pid if game else None,
                           'audio_ready': game_ready(game.pid, selected_exe) if game and not args.visuals_only else None,

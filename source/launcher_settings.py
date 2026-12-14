@@ -78,11 +78,34 @@ def save_settings(selected, path=SETTINGS, reshade_enabled=None, mix_profile=Non
     return data
 
 
+def steam_game():
+    """Offer a validated installation without changing an existing selection."""
+    import re
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Valve\Steam') as key:
+            steam = Path(winreg.QueryValueEx(key, 'SteamPath')[0])
+    except OSError:
+        return None
+    libraries = [steam]
+    try:
+        vdf = (steam/'steamapps/libraryfolders.vdf').read_text(encoding='utf-8')
+        libraries.extend(Path(value.replace('\\\\', '\\')) for value in re.findall(r'"path"\s+"([^"]+)"', vdf))
+    except (OSError, UnicodeError):
+        pass
+    for library in libraries:
+        try:
+            return validate_game_exe(library/'steamapps/common/Gears of War Reloaded/Binaries_x64/GOWDE-Steam.exe')
+        except (OSError, ValueError):
+            continue
+    return None
+
+
 def choose_game_location(visuals_only=False):
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
     window = tk.Tk()
-    window.title('Gears + Atmos — Launcher settings')
+    window.title('Gears + Atmos â€” Launcher settings')
     window.resizable(False, False)
     body = ttk.Frame(window, padding=20)
     body.grid(sticky='nsew')
@@ -92,8 +115,8 @@ def choose_game_location(visuals_only=False):
         previous = load_settings()
     except ValueError:
         previous = None
-    selected = tk.StringVar(value=(previous or {}).get('game_exe') or '')
-    reshade_enabled=tk.BooleanVar(value=(previous or {}).get('reshade_enabled',True))
+    selected = tk.StringVar(value=(previous.get('game_exe') if previous else steam_game()) or '')
+    reshade_enabled=tk.BooleanVar(value=(previous or {}).get('reshade_enabled',(ROOT/'ReShade64.dll').is_file()))
     affinity = tk.BooleanVar(value=(previous or {}).get('cpu_affinity', False))
     mix_profile=tk.StringVar(value=(previous or {}).get('mix_profile','immersive').title())
     entry = ttk.Entry(body, textvariable=selected, width=66)
@@ -120,7 +143,7 @@ def choose_game_location(visuals_only=False):
         result.append(saved)
         window.destroy()
 
-    ttk.Button(body, text='Browse…', command=browse).grid(row=2, column=1)
+    ttk.Button(body, text='Browseâ€¦', command=browse).grid(row=2, column=1)
     ttk.Label(body, text='Supported: Xbox 1.0.260.0 or Steam 1.0.381.6947 (single-player).', foreground='#555555').grid(row=3, column=0, columnspan=2, sticky='w', pady=(10, 18))
     if not visuals_only:
         ttk.Checkbutton(body,text='Load ReShade when starting the game',variable=reshade_enabled).grid(row=4,column=0,columnspan=2,sticky='w',pady=(0,14))

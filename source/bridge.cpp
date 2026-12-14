@@ -32,7 +32,18 @@ static std::atomic<const char*> initStage{"not_started"};
 static std::atomic<int> hookError{0};
 static std::mutex stateMutex;
 static std::mutex controlMutex;
+// Slot lifetime follows a voice. Delay reuse long enough for buffered samples to drain.
+struct SlotLease { IXAudio2Voice* owner=nullptr; ULONGLONG after=0; };
+static SlotLease leases[LaneCount];
 struct VoiceState {
+    int lane=-1;
+    Direction direction;
+    DWORD directionTime=0;
+    void ReleaseLane(){
+        if(lane<0)return;
+        leases[lane]={nullptr,GetTickCount64()+400};
+        lane=-1;
+    }
     std::vector<XAUDIO2_SEND_DESCRIPTOR> originalSends;
     IXAudio2Voice* dry=nullptr;
     std::array<float,8> originalMatrix{};
@@ -50,7 +61,7 @@ static void* Method(void* object,int slot){return (*reinterpret_cast<void***>(ob
 
 class CaptureEffect final:public IXAPO {
     std::atomic<ULONG> references{1};
-    static bool Format(const WAVEFORMATEX* f){return f&&f->nChannels==Channels&&f->nSamplesPerSec==48000&&f->wBitsPerSample==32&&(f->wFormatTag==WAVE_FORMAT_IEEE_FLOAT||f->wFormatTag==WAVE_FORMAT_EXTENSIBLE);}
+    static bool Format(const WAVEFORMATEX* f){return f&&f->nChannels==output.ring.width&&f->nSamplesPerSec==48000&&f->wBitsPerSample==32&&(f->wFormatTag==WAVE_FORMAT_IEEE_FLOAT||f->wFormatTag==WAVE_FORMAT_EXTENSIBLE);}
 public:
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid,void** p) override {if(!p)return E_POINTER;*p=nullptr;if(iid==__uuidof(IUnknown)||iid==__uuidof(IXAPO)){*p=static_cast<IXAPO*>(this);AddRef();return S_OK;}return E_NOINTERFACE;}
     ULONG STDMETHODCALLTYPE AddRef() override{return ++references;}
@@ -75,7 +86,7 @@ public:
         out[0].ValidFrameCount=n;out[0].BufferFlags=XAPO_BUFFER_SILENT;
         // Explicitly zero as well; the capture branch must never feed the
         // original mastering voice, including when output is stopped.
-        if(out[0].pBuffer)std::memset(out[0].pBuffer,0,static_cast<size_t>(n)*Channels*sizeof(float));
+        if(out[0].pBuffer)std::memset(out[0].pBuffer,0,static_cast<size_t>(n)*output.ring.width*sizeof(float));
     }
     UINT32 STDMETHODCALLTYPE CalcInputFrames(UINT32 n) override{return n;}
     UINT32 STDMETHODCALLTYPE CalcOutputFrames(UINT32 n) override{return n;}
@@ -126,8 +137,8 @@ static bool AttachTap(IXAudio2Voice* voice,VoiceState& state){
     auto sends=state.originalSends;sends.push_back({sends.front().Flags&XAUDIO2_SEND_USEFILTER,captureBus});
     XAUDIO2_VOICE_SENDS extra{static_cast<UINT32>(sends.size()),sends.data()};
     HRESULT hr=originalSends(voice,&extra);if(FAILED(hr)){fallbacks++;return false;}
-    UINT32 op=NewOperation();float zero[Channels]{};
-    bool ok=SUCCEEDED(originalMatrix(voice,captureBus,1,Channels,zero,op));
+    UINT32 op=NewOperation();float zero[CaptureWidth]{};
+    bool ok=SUCCEEDED(originalMatrix(voice,captureBus,1,output.ring.width,zero,op));
     for(auto& s:saved){
         ok=SUCCEEDED(originalMatrix(voice,s.destination,1,s.channels,s.matrix.data(),op))&&ok;
         if(s.filtered)ok=SUCCEEDED(originalSetOutFilter(voice,s.destination,&s.filter,op))&&ok;
@@ -145,14 +156,41 @@ static bool AttachTap(IXAudio2Voice* voice,VoiceState& state){
 static HRESULT RoutePair(IXAudio2Voice* voice,VoiceState& state,const float* tap,const float* dry,UINT32 operation,bool muteNative=false){
     const bool own=operation==XAUDIO2_COMMIT_NOW;
     UINT32 op=own?NewOperation():operation;
-    HRESULT a=originalMatrix(voice,captureBus,1,Channels,tap,op);
+    std::array<float,CaptureWidth> send{};
+    std::copy_n(tap,Channels,send.begin());
+    auto& bus=output.ring.bus;
+    float distance=std::hypot(state.x,state.y,state.z);
+    if(muteNative&&output.ring.width==CaptureWidth&&bus.capacity&&state.spatial&&distance>std::max(.0001f,output.mix.playerRadius)&&std::isfinite(distance)){
+        float sum=0;
+        for(unsigned c=0;c<Channels;c++)if(c!=3)sum+=tap[c]*tap[c];
+        if(sum>1e-10f&&std::isfinite(sum)){
+            if(state.lane<0){
+                auto now=GetTickCount64();
+                for(unsigned i=0;i<LaneCount;i++)if(!leases[i].owner&&leases[i].after<=now){
+                    state.lane=static_cast<int>(i);leases[i].owner=voice;break;
+                }
+            }
+            if(state.lane>=0){
+                LaneState info;
+                info.position=state.direction;
+                info.priority=(1.f+.5f*std::max(0.f,state.direction.y))*(1.f+1.f/(1+distance));
+                float gain=std::sqrt(sum);
+                for(unsigned c=0;c<Channels;c++)if(c!=3){
+                    info.bed[c]=tap[c]/gain;send[c]=0;
+                }
+                bus.state[state.lane].Publish(info);
+                send[Channels+state.lane]=gain;
+            }
+        }
+    }
+    HRESULT a=originalMatrix(voice,captureBus,1,output.ring.width,send.data(),op);
     HRESULT b=originalMatrix(voice,state.dry,1,8,dry,op);
     bool failed=FAILED(a)||FAILED(b);
     if(failed){
         // Replace queued changes with a complete native fallback before
         // committing: never leave the dry path muted on a partial failure.
-        float zero[Channels]{};
-        originalMatrix(voice,captureBus,1,Channels,zero,op);
+        float zero[CaptureWidth]{};
+        originalMatrix(voice,captureBus,1,output.ring.width,zero,op);
         b=originalMatrix(voice,state.dry,1,8,state.originalMatrix.data(),op);
         state.muted=false;fallbacks++;
     }
@@ -196,16 +234,17 @@ static HRESULT STDMETHODCALLTYPE HookCreate(IXAudio2* engine,IXAudio2SourceVoice
 static HRESULT STDMETHODCALLTYPE HookSends(IXAudio2Voice* voice,const XAUDIO2_VOICE_SENDS* sends){
     std::lock_guard lock(stateMutex);auto it=voices.find(voice);
     if(it==voices.end())return originalSends(voice,sends);
-    if(!sends||!sends->SendCount||sends->SendCount>8){HRESULT hr=originalSends(voice,sends);if(SUCCEEDED(hr))voices.erase(it);return hr;}
+    if(!sends||!sends->SendCount||sends->SendCount>8){HRESULT hr=originalSends(voice,sends);if(SUCCEEDED(hr)){it->second.ReleaseLane();voices.erase(it);}return hr;}
     HRESULT hr=originalSends(voice,sends);
     if(SUCCEEDED(hr)){
+        it->second.ReleaseLane();it->second.directionTime=0;
         it->second.originalSends.assign(sends->pSends,sends->pSends+sends->SendCount);it->second.dry=sends->pSends[0].pOutputVoice;it->second.muted=false;
         it->second.hasMatrix=false;it->second.spatial=false;it->second.attached=false;it->second.immediateFilters.clear();
     }
     return hr;
 }
 static void STDMETHODCALLTYPE HookDestroy(IXAudio2Voice* voice){
-    {std::lock_guard lock(stateMutex);voices.erase(voice);}originalDestroy(voice);
+    {std::lock_guard lock(stateMutex);auto it=voices.find(voice);if(it!=voices.end()){it->second.ReleaseLane();voices.erase(it);}}originalDestroy(voice);
 }
 static HRESULT STDMETHODCALLTYPE HookStop(IXAudio2SourceVoice* voice,UINT32 flags,UINT32 operation){
     {std::lock_guard lock(stateMutex);if(voices.contains(voice))gameStops++;}
@@ -268,12 +307,18 @@ static HRESULT STDMETHODCALLTYPE HookMatrix(IXAudio2Voice* voice,IXAudio2Voice* 
     auto& state=it->second;std::copy_n(matrix,8,state.originalMatrix.begin());state.hasMatrix=true;
     if(gameCall){state.spatial=position.gotPosition;state.x=position.x;state.y=position.y;state.z=position.z;state.positionTime=position.time;}
     bool route=gameCall&&enabled&&static_cast<LONG>(leaseDeadline.load()-GetTickCount())>0&&output.Healthy()&&state.spatial&&DWORD(GetTickCount()-state.positionTime)<100;
-    float zero[Channels]{};
+    float zero[CaptureWidth]{};
     if(route){
         if((!state.attached&&op!=0)||!AttachTap(voice,state))return originalMatrix(voice,destination,sourceChannels,destChannels,matrix,op);
+        DWORD now=GetTickCount();
+        float elapsed=state.directionTime?static_cast<float>(now-state.directionTime):100.f;
+        bool valid=state.direction.Update(state.x,state.y,state.z,elapsed,output.mix.smoothingMs);
+        state.directionTime=valid?now:0;
+        Direction d=valid?state.direction:Direction{};
         const int profile=mixProfile.load();
-        auto m=profile==2?ImmersiveMatrix(matrix,state.x,state.y,state.z):
-               profile==1?HeightMatrix(matrix,state.x,state.y,state.z):LegacyHeightMatrix(matrix,state.x,state.y,state.z);
+        auto m=profile==2?ImmersiveMatrix(matrix,d.x,d.y,d.z):
+               profile==1?HeightMatrix(matrix,d.x,d.y,d.z):LegacyHeightMatrix(matrix,d.x,d.y,d.z);
+        if(output.mix.playerRadius>0&&std::hypot(state.x,state.y,state.z)<=output.mix.playerRadius)AnchorFront(m);
         float group=1,master=1;destination->GetVolume(&group);gameMaster->GetVolume(&master);
         if(!std::isfinite(group)||!std::isfinite(master))route=false;
         else {
@@ -283,7 +328,11 @@ static HRESULT STDMETHODCALLTYPE HookMatrix(IXAudio2Voice* voice,IXAudio2Voice* 
             if(FAILED(hr))return hr;
         }
     }
-    if(state.attached){HRESULT hr=RoutePair(voice,state,zero,matrix,op);state.muted=false;return hr;}
+    if(state.attached){
+        HRESULT hr=RoutePair(voice,state,zero,matrix,op);
+        if(SUCCEEDED(hr)){state.ReleaseLane();state.directionTime=0;}
+        return hr;
+    }
     return originalMatrix(voice,destination,sourceChannels,destChannels,matrix,op);
 }
 static bool Hook(const char* name,void* target,void* replacement,void** original){
@@ -318,12 +367,18 @@ static HRESULT Initialize(){
     // Keep native callback code resident until game exit. Stop restores audio
     // routing; unloading a DLL while XAudio2 may call its effect is unsafe.
     HMODULE pinned=nullptr;GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&Initialize),&pinned);
-    auto effect=new(std::nothrow) CaptureEffect();if(!effect)return E_OUTOFMEMORY;
-    XAUDIO2_EFFECT_DESCRIPTOR effectDesc{effect,TRUE,Channels};XAUDIO2_EFFECT_CHAIN chain{1,&effectDesc};
     XAUDIO2_SEND_DESCRIPTOR masterSend{0,gameMaster};XAUDIO2_VOICE_SENDS sends{1,&masterSend};
     initStage="create_capture_bus";
-    HRESULT hr=gameEngine->CreateSubmixVoice(&captureBus,Channels,48000,0,65535,&sends,&chain);effect->Release();if(FAILED(hr))return hr;
-    float zeros[Channels*8]{};captureBus->SetOutputMatrix(gameMaster,Channels,8,zeros);
+    auto createBus=[&]()->HRESULT{
+        auto effect=new(std::nothrow) CaptureEffect();if(!effect)return E_OUTOFMEMORY;
+        XAUDIO2_EFFECT_DESCRIPTOR descriptor{effect,TRUE,output.ring.width};XAUDIO2_EFFECT_CHAIN chain{1,&descriptor};
+        HRESULT result=gameEngine->CreateSubmixVoice(&captureBus,output.ring.width,48000,0,65535,&sends,&chain);
+        effect->Release();return result;
+    };
+    HRESULT hr=createBus();
+    if(FAILED(hr)&&output.ring.width!=Channels){output.ring.width=Channels;hr=createBus();}
+    if(FAILED(hr))return hr;
+    float zeros[CaptureWidth*8]{};captureBus->SetOutputMatrix(gameMaster,output.ring.width,8,zeros);
     WAVEFORMATEX format{};format.wFormatTag=WAVE_FORMAT_IEEE_FLOAT;format.nChannels=1;format.nSamplesPerSec=48000;format.wBitsPerSample=32;format.nBlockAlign=4;format.nAvgBytesPerSec=192000;
     initStage="create_probe_voice";
     IXAudio2SourceVoice* probe=nullptr;internalCreate=true;hr=gameEngine->CreateSourceVoice(&probe,&format);internalCreate=false;if(FAILED(hr))return hr;
@@ -355,7 +410,7 @@ static HRESULT StopInternal(){
         HRESULT hr=DetachTap(voice,state);
         if(FAILED(hr)){failures++;lastError=hr;result=hr;}
      }
-     if(SUCCEEDED(result))voices.clear();}
+     if(SUCCEEDED(result)){voices.clear();for(auto& lease:leases)lease={};}}
     output.Stop();return result;
 }
 static DWORD WINAPI Watchdog(void*){
@@ -377,7 +432,10 @@ extern "C" __declspec(dllexport) int BridgeSetProfile(int profile){
 extern "C" __declspec(dllexport) int BridgeStart(int apply){
     std::lock_guard control(controlMutex);
     if(output.running||enabled)return HRESULT_FROM_WIN32(ERROR_BUSY);
-    if(!initialized){HRESULT hr=Initialize();if(FAILED(hr)){lastError=hr;return hr;}}
+    if(!initialized){
+        output.mix.Load(true);
+        output.ring.width=output.mix.objectLimit?CaptureWidth:Channels;
+        HRESULT hr=Initialize();if(FAILED(hr)){lastError=hr;return hr;}}
     if(!watchdogHandle){watchdogHandle=CreateThread(nullptr,0,Watchdog,nullptr,0,nullptr);if(!watchdogHandle)return HRESULT_FROM_WIN32(GetLastError());}
     BridgeHeartbeat();
     if(!output.Start()){lastError=output.status.load();output.Stop();return output.status;}
@@ -392,7 +450,10 @@ extern "C" __declspec(dllexport) const char* BridgeStatus(){
     std::snprintf(buffer,sizeof(buffer),"{\"initialized\":%s,\"enabled\":%s,\"spatial_active\":%s,\"stream_hresult\":\"0x%08lx\",\"last_hresult\":\"0x%08lx\",\"tracked_voices\":%llu,\"positioned_voices\":%llu,\"muted_originals\":%llu,\"created\":%llu,\"redirected_updates\":%llu,\"height_updates\":%llu,\"failures\":%llu,\"tap_frames\":%llu,\"render_frames\":%llu,\"input_frames\":%llu,\"underruns\":%llu,\"overflow_frames\":%llu,\"clipped_samples\":%llu,\"peaks\":[%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f]}",
         initialized?"true":"false",enabled?"true":"false",output.active?"true":"false",static_cast<unsigned long>(output.status.load()),static_cast<unsigned long>(lastError.load()),static_cast<unsigned long long>(tracked),static_cast<unsigned long long>(spatial),static_cast<unsigned long long>(muted),interceptedCreates.load(),redirected.load(),elevated.load(),failures.load(),tapFrames.load(),output.frames.load(),output.inputFrames.load(),output.underruns.load(),output.ring.overflows.load(),output.clipped.load(),
         output.peak[0].load(),output.peak[1].load(),output.peak[2].load(),output.peak[3].load(),output.peak[4].load(),output.peak[5].load(),output.peak[6].load(),output.peak[7].load(),output.peak[8].load(),output.peak[9].load(),output.peak[10].load(),output.peak[11].load());
-    size_t end=std::strlen(buffer);if(end>0)std::snprintf(buffer+end-1,sizeof(buffer)-end+1,",\"init_stage\":\"%s\",\"hook_error\":%d,\"version\":\"0.7-steam\",\"profile\":\"%s\",\"limited_frames\":%llu,\"watchdog_stops\":%llu,\"attached_total\":%llu,\"fallbacks\":%llu,\"game_stops\":%llu,\"game_flushes\":%llu,\"queued_frames\":%llu,\"peak_queued_frames\":%llu}",initStage.load(),hookError.load(),mixProfile==2?"immersive":mixProfile==1?"directional":"legacy",output.limitedFrames.load(),watchdogStops.load(),attachedCount.load(),fallbacks.load(),gameStops.load(),gameFlushes.load(),output.ring.Queued(),output.ring.peakQueued.load());
+    size_t end=std::strlen(buffer);if(end>0)std::snprintf(buffer+end-1,sizeof(buffer)-end+1,",\"init_stage\":\"%s\",\"hook_error\":%d,\"version\":\"0.9-preview\",\"profile\":\"%s\",\"limited_frames\":%llu,\"watchdog_stops\":%llu,\"attached_total\":%llu,\"fallbacks\":%llu,\"game_stops\":%llu,\"game_flushes\":%llu,\"queued_frames\":%llu,\"peak_queued_frames\":%llu}",initStage.load(),hookError.load(),mixProfile==2?"immersive":mixProfile==1?"directional":"legacy",output.limitedFrames.load(),watchdogStops.load(),attachedCount.load(),fallbacks.load(),gameStops.load(),gameFlushes.load(),output.ring.Queued(),output.ring.peakQueued.load());
+    end=std::strlen(buffer);
+    if(end)std::snprintf(buffer+end-1,sizeof(buffer)-end+1,",\"object_capacity\":%u,\"active_objects\":%u,\"peak_objects\":%u,\"object_fallback_frames\":%llu}",
+        output.ring.bus.capacity.load(),output.ring.bus.active.load(),output.ring.bus.peakActive.load(),output.ring.bus.fallbackFrames.load());
     return buffer;
 }
 // Run in a separate test process only. The mastering voice is muted, so this
@@ -441,9 +502,10 @@ extern "C" __declspec(dllexport) int BridgeRoutingSelfTest(){
         HRESULT hr=create(&engine,0,XAUDIO2_DEFAULT_PROCESSOR);if(FAILED(hr))return hr;
         hr=engine->CreateMasteringVoice(&master,8,48000);if(FAILED(hr))return hr;master->SetVolume(0);
         gameEngine=engine;gameMaster=master;
-        auto effect=new CaptureEffect();XAUDIO2_EFFECT_DESCRIPTOR descriptor{effect,TRUE,Channels};XAUDIO2_EFFECT_CHAIN chain{1,&descriptor};
+        output.ring.width=CaptureWidth;
+        auto effect=new CaptureEffect();XAUDIO2_EFFECT_DESCRIPTOR descriptor{effect,TRUE,CaptureWidth};XAUDIO2_EFFECT_CHAIN chain{1,&descriptor};
         XAUDIO2_SEND_DESCRIPTOR target{0,master};XAUDIO2_VOICE_SENDS sends{1,&target};
-        hr=engine->CreateSubmixVoice(&captureBus,Channels,48000,0,65535,&sends,&chain);effect->Release();if(FAILED(hr))return hr;
+        hr=engine->CreateSubmixVoice(&captureBus,CaptureWidth,48000,0,65535,&sends,&chain);effect->Release();if(FAILED(hr))return hr;
         hr=engine->CreateSubmixVoice(&wet,2,48000,0,0,&sends);if(FAILED(hr))return hr;
         WAVEFORMATEX format{WAVE_FORMAT_IEEE_FLOAT,1,48000,192000,4,32,0};
         hr=engine->CreateSourceVoice(&source,&format,0,2,nullptr,&sends);if(FAILED(hr))return hr;
@@ -472,7 +534,7 @@ extern "C" __declspec(dllexport) int BridgeRoutingSelfTest(){
         if(actual[0]!=reverb[0]||actual[1]!=reverb[1]){
             std::printf("Wet preservation: matrix %.8f %.8f, filter %.8f (expected %.8f)\n",actual[0],actual[1],actualFilter.Frequency,filter.Frequency);return E_FAIL;
         }
-        auto height=ImmersiveMatrix(dry,-1,2,1);float zero[Channels]{};
+        auto height=ImmersiveMatrix(dry,-1,2,1);float zero[CaptureWidth]{};
         initStage="test_atomic_pair";
         hr=RoutePair(source,state,height.data(),zero,0,true);if(FAILED(hr)||!state.muted)return E_FAIL;
         originalGetMatrix(source,master,1,8,actual);for(float value:actual)if(value!=0)return E_FAIL;
@@ -486,6 +548,29 @@ extern "C" __declspec(dllexport) int BridgeRoutingSelfTest(){
         for(unsigned f=0;f<frames;f++)peak=std::max(peak,std::abs(received[f*Channels+8]));
         source->Stop();source->FlushSourceBuffers();output.running=false;
         if(peak<.001f)return E_FAIL;
+        initStage="test_mono_isolation";
+        output.ring.bus.capacity=1;state.spatial=true;state.z=1;
+        hr=RoutePair(source,state,height.data(),zero,0,true);
+        if(FAILED(hr)||state.lane<0)return E_FAIL;
+        Sleep(35);output.ring.Discard();auto offset=output.ring.read.load();
+        output.running=true;
+        if(FAILED(source->SubmitSourceBuffer(&buffer))||FAILED(source->Start()))return E_FAIL;
+        Sleep(110);source->Stop();source->FlushSourceBuffers();output.running=false;
+        initStage="verify_isolation";frames=output.ring.Pop(received.data(),4096);peak=0;
+        for(unsigned i=0;i<frames;i++){
+            float mono=output.ring.bus.pcm[((offset+i)%AudioRing::Capacity)*LaneCount+state.lane];
+            // XAudio2 interpolates the old matrix during the first quantum.
+            // Check for duplication throughout and full isolation after 10 ms.
+            float bed=0;
+            for(unsigned c=0;c<Channels;c++)bed+=received[i*Channels+c]*received[i*Channels+c];
+            if(std::sqrt(bed)+std::abs(mono)>.0201f)return E_FAIL;
+            if(i>=480){
+                if(bed>1e-10f)return E_FAIL;
+                peak=std::max(peak,std::abs(mono));
+            }
+        }
+        if(peak<.001f)return E_FAIL;
+        state.ReleaseLane();output.ring.bus.capacity=0;
         initStage="test_detach_restores_native";
         hr=DetachTap(source,state);if(FAILED(hr)||state.attached||state.muted)return E_FAIL;
         originalGetMatrix(source,master,1,8,actual);if(actual[0]!=1)return E_FAIL;
@@ -503,6 +588,7 @@ extern "C" __declspec(dllexport) int BridgeRoutingSelfTest(){
     if(source){source->Stop();source->DestroyVoice();}voices.clear();
     if(wet)wet->DestroyVoice();if(captureBus){captureBus->DestroyVoice();captureBus=nullptr;}
     if(master)master->DestroyVoice();if(engine)engine->Release();gameEngine=nullptr;gameMaster=nullptr;
+    output.ring.width=Channels;output.ring.bus.capacity=0;
     CoUninitialize();return hr;
 }
 BOOL WINAPI DllMain(HINSTANCE,DWORD,LPVOID){return TRUE;}

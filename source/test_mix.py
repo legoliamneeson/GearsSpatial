@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory(dir=base) as temp:
         try:settings.save_settings(exe,path,mix_profile='unknown')
         except ValueError:pass
         else:raise AssertionError('Unknown mix accepted')
-    shutil.copy2(base/'build/Release/GearsSpatial.dll',root/'GearsSpatial.dll')
+    shutil.copy2(base.parent/'GearsSpatial.dll',root/'GearsSpatial.dll')
     for saved_mix,override,expected in [(None,None,'immersive'),('directional',None,'directional'),('directional','immersive','immersive')]:
         saved={'game_exe':str(exe),'reshade_enabled':False}
         if saved_mix:saved['mix_profile']=saved_mix
